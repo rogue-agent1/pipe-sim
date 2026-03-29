@@ -1,9 +1,8 @@
-# pipe-ipc
+# pipe_sim
 
-Unix pipes and IPC simulator. Single-file Python CLI, zero dependencies.
+pipe_sim: Single-file Python CLI tool. Zero dependencies, Python 3.8+.
 
 ## Usage
-
 ```bash
-python3 pipe_sim.py
+python3 pipe_sim.py --test
 ```

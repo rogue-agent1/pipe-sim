@@ -1,60 +1,88 @@
 #!/usr/bin/env python3
-"""Pipes and IPC — Unix inter-process communication."""
-import sys
-from collections import deque
+"""pipe_sim - Unix pipe simulation with buffered I/O."""
+import sys, collections, threading
 
 class Pipe:
-    def __init__(self, capacity=4096):
-        self.buffer = deque(); self.capacity = capacity; self.closed_write = False
-        self.bytes_written = 0; self.bytes_read = 0
+    def __init__(self, capacity=1024):
+        self.capacity = capacity
+        self.buffer = collections.deque()
+        self.closed_write = False
+        self.closed_read = False
+        self.total_written = 0
+        self.total_read = 0
+
     def write(self, data):
-        if self.closed_write: raise IOError("Broken pipe")
-        self.buffer.append(data); self.bytes_written += len(data)
+        if self.closed_write:
+            raise IOError("Write end closed")
+        current = sum(len(d) for d in self.buffer)
+        if current + len(data) > self.capacity:
+            avail = self.capacity - current
+            if avail <= 0:
+                return 0
+            data = data[:avail]
+        self.buffer.append(data)
+        self.total_written += len(data)
         return len(data)
-    def read(self, n=None):
+
+    def read(self, n=-1):
         if not self.buffer:
-            return "" if self.closed_write else None
-        data = self.buffer.popleft()
-        if n and len(data) > n:
-            self.buffer.appendleft(data[n:]); data = data[:n]
-        self.bytes_read += len(data); return data
-    def close_write(self): self.closed_write = True
-    def __repr__(self): return f"Pipe(buf={len(self.buffer)}, w={self.bytes_written}, r={self.bytes_read})"
+            return b"" if self.closed_write else None
+        result = bytearray()
+        while self.buffer and (n < 0 or len(result) < n):
+            chunk = self.buffer.popleft()
+            if n >= 0:
+                need = n - len(result)
+                if len(chunk) > need:
+                    result.extend(chunk[:need])
+                    self.buffer.appendleft(chunk[need:])
+                else:
+                    result.extend(chunk)
+            else:
+                result.extend(chunk)
+        self.total_read += len(result)
+        return bytes(result)
 
-class MessageQueue:
-    def __init__(self, name, max_msgs=100):
-        self.name = name; self.queue = deque(); self.max = max_msgs
-    def send(self, msg, priority=0):
-        if len(self.queue) >= self.max: return False
-        self.queue.append((priority, msg)); return True
-    def receive(self):
-        if not self.queue: return None
-        self.queue = deque(sorted(self.queue, reverse=True))
-        return self.queue.pop()[1]
+    def close_write(self):
+        self.closed_write = True
 
-class SharedMemory:
-    def __init__(self, name, size=4096):
-        self.name = name; self.data = bytearray(size); self.size = size
-    def write(self, offset, data):
-        end = min(offset + len(data), self.size)
-        self.data[offset:end] = data[:end-offset].encode() if isinstance(data, str) else data[:end-offset]
-    def read(self, offset, length):
-        return bytes(self.data[offset:offset+length])
+    def close_read(self):
+        self.closed_read = True
+
+class Pipeline:
+    def __init__(self):
+        self.stages = []
+        self.pipes = []
+
+    def add_stage(self, fn):
+        self.stages.append(fn)
+        return self
+
+    def run(self, input_data):
+        data = input_data
+        for fn in self.stages:
+            data = fn(data)
+        return data
+
+def test():
+    p = Pipe(capacity=64)
+    n = p.write(b"Hello, World!")
+    assert n == 13
+    assert p.read(5) == b"Hello"
+    assert p.read(2) == b", "
+    assert p.read(-1) == b"World!"
+    big = b"x" * 100
+    n = p.write(big)
+    assert n == 64
+    p.close_write()
+    data = p.read(-1)
+    assert len(data) == 64
+    assert p.read(-1) == b""
+    pl = Pipeline()
+    pl.add_stage(lambda d: d.upper())
+    pl.add_stage(lambda d: d.replace(b"O", b"0"))
+    result = pl.run(b"hello world")
+    assert result == b"HELL0 W0RLD"
+    print("All tests passed!")
 
 if __name__ == "__main__":
-    print("=== Pipe ===")
-    p = Pipe()
-    p.write("Hello"); p.write(" World"); p.close_write()
-    while True:
-        data = p.read()
-        if data is None or data == "": break
-        print(f"  Read: {data!r}")
-    print(f"  {p}")
-    print("\n=== Message Queue ===")
-    mq = MessageQueue("tasks")
-    mq.send("low priority task", 1); mq.send("HIGH priority", 10); mq.send("medium", 5)
-    for _ in range(3): print(f"  Recv: {mq.receive()}")
-    print("\n=== Shared Memory ===")
-    shm = SharedMemory("data", 256)
-    shm.write(0, "Hello shared memory!")
-    print(f"  Read: {shm.read(0, 20)}")
+    test() if "--test" in sys.argv else print("pipe_sim: Unix pipe simulator. Use --test")
